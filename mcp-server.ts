@@ -42,10 +42,59 @@ function formatNWCError(error: string, message?: string): NWCError {
   };
 }
 
+type ToolDefinition = Parameters<typeof server.registerTool>[1];
+
+function registerToolWithLogging(
+  name: string,
+  definition: ToolDefinition,
+  handler: (input: unknown, context: unknown) => Promise<any>,
+) {
+  server.registerTool(
+    name,
+    definition,
+    async (input, context) => {
+      const start = Date.now();
+      const contextDetails =
+        context && typeof context === "object"
+          ? {
+              source: (context as { source?: unknown }).source,
+              connectionId: (context as { connectionId?: unknown }).connectionId,
+              invocationId: (context as { invocationId?: unknown }).invocationId,
+            }
+          : undefined;
+
+      console.log("[MCP] Incoming tool call", {
+        tool: name,
+        input,
+        context: contextDetails,
+      });
+
+      try {
+        const result = await handler(input, context);
+
+        console.log("[MCP] Completed tool call", {
+          tool: name,
+          durationMs: Date.now() - start,
+        });
+
+        return result;
+      } catch (error) {
+        console.error("[MCP] Tool call failed", {
+          tool: name,
+          durationMs: Date.now() - start,
+          error: error instanceof Error ? error.message : error,
+        });
+
+        throw error;
+      }
+    },
+  );
+}
+
 // NWC API Methods
 
 // get_balance - NWC format
-server.registerTool(
+registerToolWithLogging(
   "get_balance",
   {
     title: "Get Balance (NWC)",
@@ -87,7 +136,7 @@ server.registerTool(
 );
 
 // pay_invoice - NWC format
-server.registerTool(
+registerToolWithLogging(
   "pay_invoice",
   {
     title: "Pay Invoice (NWC)",
@@ -133,7 +182,7 @@ server.registerTool(
 );
 
 // make_invoice - NWC format (equivalent to create-mint-quote)
-server.registerTool(
+registerToolWithLogging(
   "make_invoice",
   {
     title: "Create Invoice (NWC)",
@@ -188,7 +237,7 @@ server.registerTool(
 );
 
 // Send eCash Tool
-server.registerTool(
+registerToolWithLogging(
   "send_ecash",
   {
     title: "Send eCash",
@@ -226,7 +275,7 @@ server.registerTool(
 );
 
 // lookup_invoice - NWC format (equivalent to check-mint-quote)
-server.registerTool(
+registerToolWithLogging(
   "lookup_invoice",
   {
     title: "Lookup Invoice (NWC)",
@@ -281,7 +330,7 @@ server.registerTool(
 );
 
 // get_info - NWC format
-server.registerTool(
+registerToolWithLogging(
   "get_info",
   {
     title: "Get Info (NWC)",
@@ -340,7 +389,11 @@ const allowedPublicKeys = process.env.ALLOWED_PUBLIC_KEYS
       .filter((key) => key.length > 0)
   : undefined;
 
-console.log("Allowed public keys:", allowedPublicKeys);
+console.log("[MCP] Server configuration", {
+  relayUrls,
+  hasServerPrivateKey: Boolean(serverPrivateKey),
+  allowedPublicKeys,
+});
 
 const transport = new NostrServerTransport({
   relayHandler: new ApplesauceRelayPool(relayUrls),
@@ -378,4 +431,6 @@ process.on("SIGTERM", () => {
   process.exit(0);
 });
 
+console.log("[MCP] Connecting to transport...");
 await server.connect(transport);
+console.log("[MCP] MCP server ready");
