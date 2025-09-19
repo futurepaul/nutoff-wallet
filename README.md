@@ -175,9 +175,9 @@ The MCP server (`bun run mcp-server.ts`) exposes the wallet through ContextVM's 
 
 ### Prerequisites
 - Obtain the server hex pubkey derived from `SERVER_PRIVATE_KEY` and share relay URLs (`NOSTR_RELAYS`, defaults to `wss://relay.contextvm.org`).
-- Use an Ed25519 keypair for the client, publish to the same relays, and tag requests with `["p", "<server_pubkey>"]`.
-- Encrypt messages with NIP-59 gift wrap (`kind` 1059) when possible; examples below show plain `kind` 25910 for readability.
-- Start every session with `initialize`; the server replies with its tool registry and session metadata.
+- Use a standard Nostr secp256k1 keypair (32-byte hex) on the client, publish to the same relays, and tag requests with `["p", "<server_pubkey>"]`.
+- For encryption, follow [CEP-4](https://contextvm.org/spec/ceps/cep-4/): serialize the MCP payload as a `kind` 25910 event, encrypt it with NIP-44 to the server pubkey, then embed the ciphertext inside a NIP-59 gift wrap (`kind` 1059). The inline examples below show plaintext 25910 events for clarity, but production deployments SHOULD ship the gift-wrapped form.
+- `initialize` is optional—call it if you need the server’s capability manifest, otherwise you can send `tools/call` right away.
 
 ### Event Template
 ```json
@@ -204,7 +204,7 @@ Sample response payload:
 ```
 
 ### tools/call examples
-All tool invocations use the same event envelope and set `method` to `"tools/call"`.
+All tool invocations use the same event envelope and set `method` to `"tools/call"`. You may issue them immediately after authentication or after an `initialize` handshake, depending on your client.
 
 #### get_balance
 Request payload:
