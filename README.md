@@ -169,6 +169,110 @@ The wallet now supports the full Nostr Wallet Connect (NWC) API specification, m
 - `lookup_invoice` - Check invoice status and details
 - `pay_invoice` - Pay Lightning invoices
 
+## ContextVM MCP over Nostr
+
+The MCP server (`bun run mcp-server.ts`) exposes the wallet through ContextVM's Nostr transport. If you are not using the SDK, craft Nostr events manually as JSON-RPC 2.0 requests.
+
+### Prerequisites
+- Obtain the server hex pubkey derived from `SERVER_PRIVATE_KEY` and share relay URLs (`NOSTR_RELAYS`, defaults to `wss://relay.contextvm.org`).
+- Use an Ed25519 keypair for the client, publish to the same relays, and tag requests with `["p", "<server_pubkey>"]`.
+- Encrypt messages with NIP-59 gift wrap (`kind` 1059) when possible; examples below show plain `kind` 25910 for readability.
+- Start every session with `initialize`; the server replies with its tool registry and session metadata.
+
+### Event Template
+```json
+{
+  "kind": 25910,
+  "created_at": 1732137600,
+  "pubkey": "<client_pubkey_hex>",
+  "tags": [["p", "<server_pubkey_hex>"]],
+  "content": "{... JSON-RPC payload ...}",
+  "id": "<calculated_id>",
+  "sig": "<event_signature>"
+}
+```
+Responses repeat the format with `pubkey` set to the server key and include an `["e", "<request_id>"]` tag to correlate the call.
+
+### initialize
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Example Client","version":"0.1.0"}}}
+```
+Sample response payload:
+```json
+{"jsonrpc":"2.0","id":"init-1","result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"cashu-wallet","version":"1.0.0"},"capabilities":{"tools":{"cashu-wallet:get_balance":{},"cashu-wallet:pay_invoice":{},"cashu-wallet:make_invoice":{},"cashu-wallet:send_ecash":{},"cashu-wallet:lookup_invoice":{},"cashu-wallet:get_info":{}}}}}
+```
+
+### tools/call examples
+All tool invocations use the same event envelope and set `method` to `"tools/call"`.
+
+#### get_balance
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"get_balance","arguments":{}}}
+```
+Response payload:
+```json
+{"jsonrpc":"2.0","id":"call-1","result":{"content":[{"type":"text","text":"{\"result_type\":\"get_balance\",\"result\":{\"balance\":42000}}"}]}}
+```
+`balance` represents total spendable + pending balance in sats.
+
+#### pay_invoice
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"call-2","method":"tools/call","params":{"name":"pay_invoice","arguments":{"invoice":"lnbc1exampleinvoice"}}}
+```
+Response payload:
+```json
+{"jsonrpc":"2.0","id":"call-2","result":{"content":[{"type":"text","text":"{\"result_type\":\"pay_invoice\",\"result\":{\"preimage\":\"5f...ae\",\"fees_paid\":200}}"}]}}
+```
+`preimage` is included once the mint confirms payment; `fees_paid` is denominated in sats.
+
+#### make_invoice
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"call-3","method":"tools/call","params":{"name":"make_invoice","arguments":{"amount":5000,"description":"Top up wallet"}}}
+```
+Response payload:
+```json
+{"jsonrpc":"2.0","id":"call-3","result":{"content":[{"type":"text","text":"{\"result_type\":\"make_invoice\",\"result\":{\"type\":\"incoming\",\"state\":\"pending\",\"invoice\":\"lnbc1mintquote\",\"description\":\"Top up wallet\",\"description_hash\":\"\",\"payment_hash\":\"quote_123\",\"amount\":5000,\"created_at\":1732137600,\"expires_at\":1732141200}}"}]}}
+```
+`payment_hash` maps to the mint quote id you later pass to `lookup_invoice`.
+
+#### send_ecash
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"call-4","method":"tools/call","params":{"name":"send_ecash","arguments":{"amount":1000}}}
+```
+Response payload:
+```json
+{"jsonrpc":"2.0","id":"call-4","result":{"content":[{"type":"text","text":"{\"sentAmount\":1000,\"keepAmount\":9000,\"cashuToken\":\"cashuA1B2...\",\"proofCount\":2,\"timestamp\":\"2024-11-20T12:00:00.000Z\"}"}]}}
+```
+`cashuToken` is a base64 Cashu token string ready to hand to a recipient; `keepAmount` is the leftover balance retained locally.
+
+#### lookup_invoice
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"call-5","method":"tools/call","params":{"name":"lookup_invoice","arguments":{"payment_hash":"quote_123"}}}
+```
+Response payload:
+```json
+{"jsonrpc":"2.0","id":"call-5","result":{"content":[{"type":"text","text":"{\"result_type\":\"lookup_invoice\",\"result\":{\"isPaid\":true,\"isIssued\":false,\"payment_hash\":\"quote_123\",\"amount\":5000}}"}]}}
+```
+`isPaid` reflects whether the Lightning invoice was settled; `isIssued` becomes `true` after proofs are minted and credited.
+
+#### get_info
+Request payload:
+```json
+{"jsonrpc":"2.0","id":"call-6","method":"tools/call","params":{"name":"get_info","arguments":{}}}
+```
+Response payload:
+```json
+{"jsonrpc":"2.0","id":"call-6","result":{"content":[{"type":"text","text":"{\"result_type\":\"get_info\",\"result\":{\"callback\":\"https://example.org/lnurl\",\"maxSendable\":1000000000,\"minSendable\":1000,\"metadata\":\"[]\",\"tag\":\"payRequest\"}}"}]}}
+```
+
+Verify the server signature on every response event, parse the JSON-RPC payload, then JSON-decode the inner `text` string to recover the domain-specific result. Reuse unique `id` values per request to simplify matching with the correlated `e` tag.
+
 ## Example Workflow
 
 1. **Create a new wallet** (automatically created on first use):
